@@ -7,12 +7,61 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/nDmitry/tgfeed/internal/api/rest"
 	"github.com/nDmitry/tgfeed/internal/app"
 	"github.com/nDmitry/tgfeed/internal/cache"
 	"github.com/nDmitry/tgfeed/internal/feed"
+	"github.com/redis/go-redis/v9"
 )
+
+var appCache cache.Cache
+
+func initCache(logger *slog.Logger) {
+	// Check if Redis is explicitly disabled
+	if os.Getenv("DISABLE_REDIS") == "true" {
+		logger.Info("Redis explicitly disabled, using in-memory cache")
+		defaultExp := 5 * time.Minute
+		cleanupInt := 10 * time.Minute
+		appCache = cache.NewInMemoryCache(defaultExp, cleanupInt)
+		return
+	}
+
+	redisURL := os.Getenv("REDIS_URL")
+	if redisURL == "" {
+		redisHost := os.Getenv("REDIS_HOST")
+		if redisHost != "" {
+			redisURL = fmt.Sprintf("%s:6379", redisHost)
+		}
+	}
+
+	if redisURL != "" {
+		client := redis.NewClient(&redis.Options{
+			Addr:     redisURL,
+			Password: os.Getenv("REDIS_PASSWORD"),
+			DB:       0,
+		})
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		if err := client.Ping(ctx).Err(); err != nil {
+			logger.Warn("Failed to connect to Redis, falling back to in-memory cache", "url", redisURL, "error", err)
+			// Fall through to in-memory cache
+		} else {
+			appCache = cache.NewRedisCache(client)
+			logger.Info("Using Redis cache", "url", redisURL)
+			return
+		}
+	}
+
+	// Fallback to in-memory
+	defaultExp := 5 * time.Minute
+	cleanupInt := 10 * time.Minute
+	appCache = cache.NewInMemoryCache(defaultExp, cleanupInt)
+	logger.Info("Using in-memory cache (Redis not configured or unavailable)")
+}
 
 func main() {
 	logger := app.Logger()
@@ -36,33 +85,18 @@ func main() {
 		os.Exit(1)
 	}()
 
-	port := os.Getenv("HTTP_SERVER_PORT")
+	initCache(logger) // Initialize cache (Redis or in-memory)
 
+	port := os.Getenv("HTTP_SERVER_PORT")
 	if port == "" {
 		port = "8080"
 	}
 
-	redisHost := os.Getenv("REDIS_HOST")
-
-	if redisHost == "" {
-		redisHost = "redis"
-	}
-
-	// Initialize Redis cache
-	redisClient, err := cache.NewRedisClient(ctx, fmt.Sprintf("%s:6379", redisHost))
-
-	if err != nil {
-		logger.Error("Failed to connect to Redis", "error", err)
-		os.Exit(1)
-	}
-
-	defer redisClient.Close()
-
 	scraper := feed.NewDefaultScraper()
 	generator := &feed.Generator{}
 
-	// Initialize and run the HTTP server
-	server := rest.NewServer(redisClient, scraper, generator, port)
+	// Initialize and run the HTTP server with the cache interface
+	server := rest.NewServer(appCache, scraper, generator, port)
 
 	if err := server.Run(ctx); err != nil {
 		logger.Error("Server error", "error", err)
