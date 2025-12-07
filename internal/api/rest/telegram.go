@@ -57,16 +57,16 @@ func (h *telegramHandler) getChannelFeed(w http.ResponseWriter, r *http.Request)
 	// Try to get from cache first if caching is enabled
 	if params.CacheTTL > 0 {
 		cacheKey := h.buildCacheKey(params)
-		cachedContent, cacheErr := h.cache.Get(r.Context(), cacheKey)
+		cachedContent, err := h.cache.Get(r.Context(), cacheKey)
 
-		if cacheErr == nil {
+		if err != nil {
+			h.logger.Error("Cache error", "error", err)
+			// Continue to fetch fresh data
+		} else if cachedContent != "" {
 			// Cache hit
 			w.Header().Set("X-CACHE-STATUS", "HIT")
-			h.serveContent(w, cachedContent, params.Format, params.CacheTTL)
+			h.serveContent(w, []byte(cachedContent), params.Format, params.CacheTTL)
 			return
-		} else if cacheErr != cache.ErrCacheMiss {
-			// Real error, not just cache miss
-			h.logger.Error("Cache error", "error", cacheErr)
 		}
 	}
 
@@ -95,7 +95,7 @@ func (h *telegramHandler) getChannelFeed(w http.ResponseWriter, r *http.Request)
 		cacheCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
-		if err := h.cache.Set(cacheCtx, cacheKey, content, cacheTTL); err != nil {
+		if err := h.cache.Set(cacheCtx, cacheKey, string(content), cacheTTL); err != nil {
 			h.logger.Error("Failed to cache content", "error", err)
 		}
 	}

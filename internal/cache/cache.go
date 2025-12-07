@@ -1,19 +1,12 @@
 package cache
 
 import (
-	"context"
-	"time"
+    "context"
+    "time"
 )
 
-// Cache defines the interface for caching data
+// Cache defines the methods needed for getting/setting with TTL support.
 type Cache interface {
-	// Get retrieves a value from the cache
-	Get(ctx context.Context, key string) ([]byte, error)
-
-	// Set stores a value in the cache with optional expiration
-	// If ttl is 0, the value will not be cached
-	Set(ctx context.Context, key string, value []byte, ttl time.Duration) error
-
-	// Close releases any resources used by the cache
-	Close() error
+    Get(ctx context.Context, key string) (string, error)
+    Set(ctx context.Context, key string, value string, ttl time.Duration) error
 }
